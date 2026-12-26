@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kali Teeri Companion</title>
+<meta name="claude:search" content="A companion for the Kali Teeri card game. Set up a physical game, run bidding, call a secret partner, track tricks or points, and learn the rules on a green card-table screen.">
+<style>
+:root{box-sizing:border-box;--felt:#0f4d3a;--card:#fffdf6;--ink:#17211d;--red:#b3202c;--gold:#e9b949;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}body{margin:0;background:var(--felt);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:12px 12px 80px}
+section{background:var(--card);border-radius:14px;padding:14px;margin-bottom:12px}
+h1,h2{font-family:Georgia,serif;margin:0 0 8px}h1{font-size:24px}h2{font-size:19px}
+button,input,select,textarea{font:inherit;min-height:44px;border-radius:8px;border:1px solid #9aa69f;background:#fff;color:var(--ink);padding:6px 10px;margin:3px;max-width:100%}
+button.go{background:var(--gold);border-color:var(--gold);font-weight:700}
+button.on{background:var(--ink);color:#fff}button:disabled{opacity:.35}
+.r{color:var(--red)}button.on.r{color:#ff9aa2}
+.big{font:700 44px Georgia,serif}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;text-align:center}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);padding-bottom:env(safe-area-inset-bottom,0px)}
+nav button{flex:1;border:0;font-size:13px;padding:4px}th button{border:0;padding:4px;margin:0;font-weight:700}td{padding:6px 4px;border-top:1px solid #d5d5cc}
+.fix{border-top:2px solid #d5d5cc;margin-top:12px;padding-top:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid button{margin:0}.step{display:flex;align-items:center}.step input{flex:1;min-width:0;text-align:center;font-size:24px}.step button{min-width:64px}button.wide{width:100%;margin:8px 0 0}.fix .two{margin-top:14px}
+button.go,button.wide{width:100%;margin:10px 0 0}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(68px,1fr));gap:8px;margin:8px 0}.row button{margin:0;width:100%}
+input[data-name],input[data-rule],#pts{width:100%;margin:4px 0}#pts{font-size:28px;text-align:center}label{display:block;margin-top:8px}button.danger{color:var(--red);border-color:var(--red)}summary{padding:10px 0}
+textarea{width:100%;height:110px}
+</style></head><body><main id="app"></main><nav id="nav"></nav>
+<script>
+const SU=['♠','♥','♦','♣'],$=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const DEF={name:'Standard Kali Teeri',version:1,three:30,A:10,K:10,Q:10,J:10,T:10,five:5,other:0,min:100,step:5,hand:8,order:'AKQJT98765432',tie:'first'};
+let D={games:[],cur:null,rules:{...DEF},lesson:0},tab='new',pick={},msg='',db,show=false;
+let S={n:4,names:[],decks:1,rem:null,mode:'auto',dealer:0};
+const rk=c=>c[0],su=c=>c[1],label=c=>`<span class="${'♥♦'.includes(su(c))?'r':''}">${rk(c)=='T'?10:rk(c)}${su(c)}</span>`;
+const val=(c,R)=>c.slice(0,2)=='3♠'?R.three:rk(c)=='5'?R.five:'AKQJT'.includes(rk(c))?R[rk(c)]:R.other;
+const deck=d=>Array.from({length:d},(_,i)=>SU.flatMap(s=>[...'AKQJT98765432'].map(r=>r+s+i))).flat();
+const recommend=(n,R)=>[1,2,3,4].find(d=>Math.floor(52*d/n)>=R.hand)||4;
+const removal=(n,d,R)=>deck(d).filter(c=>!c.startsWith('3♠')).sort((a,b)=>val(a,R)-val(b,R)||(rk(b)=='2')-(rk(a)=='2')||R.order.indexOf(rk(b))-R.order.indexOf(rk(a))).slice(0,52*d%n);
+const btn=(a,v,t,cls='',off)=>`<button data-a="${a}" data-v="${v}" class="${cls}" ${off?'disabled':''}>${t}</button>`;
+const sec=(h,b)=>`<section>${h?`<h2>${h}</h2>`:''}${b}</section>`;
+const G=()=>D.games.find(g=>g.id==D.cur);
+const newRound=g=>{const f=(g.dealer+1)%g.names.length;return{phase:'bid',bids:[],turn:f,out:[],high:0,bidder:null,partner:null,score:null,undo:[]}};
+function save(){if(!db)return;try{const t=db.transaction('kv','readwrite');t.objectStore('kv').put(D,'d');t.onerror=()=>warn()}catch(e){warn()}}
+function warn(){msg='Could not save on this device. Keep this page open.';draw()}
+function snap(r){const{undo,...x}=r;undo.push(JSON.stringify(x))}
+const avail=g=>deck(g.decks).filter(c=>!g.removed.includes(c)).reduce((a,c)=>a+val(c,g.rules),0);
+function setup(){const R=D.rules,n=S.n,need=52*S.decks%n;if(!S.rem)S.rem=removal(n,S.decks,R);
+const names=Array.from({length:n},(_,i)=>`<input data-name="${i}" aria-label="Player ${i+1} name" value="${esc(S.names[i]??'Player '+(i+1))}">`).join('');
+return sec('Players',btn('n',-1,'Remove player','',n<=4)+` <b>${n}</b> `+btn('n',1,'Add player','',n>=20)+'<div>'+names+'</div>Dealer '+btn('dealer',1,esc(S.names[S.dealer]??'Player '+(S.dealer+1))))+
+sec('Deck and deal','<div class="row">'+[1,2,3,4].map(d=>btn('decks',d,d+(d>1?' decks':' deck'),d==S.decks?'on':'',52*d<n)).join('')+'</div>'+`<p>Recommended: ${recommend(n,R)} (smallest that gives each player ${R.hand}+ cards). ${52*S.decks} cards, ${Math.floor(52*S.decks/n)} each, remove ${need}.</p>`)+
+sec(need?`Cards to remove: ${S.rem.length} of ${need}`:'No cards to remove',`<p>2s go first, then the lowest-value cards. Tap to change.</p><details><summary>Choose cards</summary>${Array.from({length:S.decks},(_,i)=>`<b>Deck ${i+1}</b>`+SU.map(s=>'<div>'+deck(i+1).slice(i*52).filter(c=>su(c)==s).map(c=>btn('rem',c,label(c),S.rem.includes(c)?'on '+('♥♦'.includes(s)?'r':''):'')).join('')+'</div>').join('')).join('')}</details><p>Removing: ${S.rem.map(c=>label(c)+(val(c,R)?` (${val(c,R)} points)`:'')).join(' ')||'none'}</p>`)+
+sec('Ready?',missBtns()+`<p>${Math.floor(52*S.decks/n)} cards each. The player after the dealer bids first, at least ${R.min}.</p>`+btn('start',1,'Start game','go',S.rem.length!=need))}
+function current(){const g=G();if(!g)return sec('No active game',btn('tab','new','Start new game','go'));
+const r=g.round,nm=i=>esc(g.names[i]),R=g.rules,A=avail(g);
+let h=sec('',`<h1>Round ${g.rounds.length+1}</h1>Dealer: ${nm(g.dealer)}<br>${r.phase=='bid'?`<div class="big">${r.high||'No bid yet'}</div>`:''}${r.bidder==null?'':`<b>${nm(r.bidder)}</b> ${r.phase=='bid'?'has the highest bid':'won the bid'}`}<br>`+btn('undo',1,'Undo','',!r.undo.length));
+if(r.phase=='bid'){const lo=r.high?r.high+R.step:R.min;h+=sec(r.final?`Everyone else passed. ${nm(r.turn)} can bid higher`:r.high?`${nm(r.turn)}: raise or pass`:`${nm(r.turn)} bids first (at least ${R.min})`,'<div class="row">'+[0,1,2,4].map(k=>lo+k*R.step).filter(v=>v<=A).map(v=>btn('bid',v,'Bid '+v)).join('')+'</div>'+(r.high?btn('bid',0,r.final?'Start at '+r.high:'Pass'):'')+`<p>${r.bids.map((b,i)=>nm(b.p)+': '+(b.v||'pass')+(i?'':' (first bid)')).join('<br>')}</p>`)}
+else{const join=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a.at(-1),ids=[r.bidder,...mates(r)],T=join(ids.map(nm)),O=join(g.names.map((_,i)=>i).filter(i=>!ids.includes(i)).map(nm)),bid=`<p>Bid to reach</p><div class="big">${r.high}</div>`;
+if(r.phase=='play')h+=sec('After the hand, enter the score',bid+`<p>Count the points won by <b>${nm(r.bidder)}</b> and <b>Partner${maxMates(g)>1?'s':''}</b>.</p><input id="pts" type="number" inputmode="numeric" min="0" max="${A}" aria-label="Bidding team points" placeholder="0"><div>out of ${A} points</div><div class="row">${[-5,5,10,30].map(v=>btn('pt',v,(v>0?'+':'')+v)).join('')}</div>`+btn('finish',1,'Save score','go'));
+else{const made=r.score>=r.high,o=outcome(g,r),won=o.team,oth=o.other,sign=v=>v>0?'+'+v:v<0?'−'+-v:0;
+h+=sec((made?'✅ ':'❌ ')+o.name,bid+`<h2>${made?T:O} won</h2><p>${made?`${T} made the bid with ${r.score} points.`:`${T} didn’t make the bid. They scored ${r.score}, which is ${r.high-r.score} short. ${T} lose ${-o.team} points each. ${O} get ${o.other} points each.`}</p><div class="two"><div><b>${T}</b><div class="big">${sign(won)}</div>each</div><div><b>${O}</b><div class="big">${sign(oth)}</div>each</div></div>${mates(r).length?'':`<p>No partner added${R.solo?', so this is scored as a solo round':''}. If there was one, add them below.</p>`}<p>To fix the score, tap Undo.</p>`+btn('next',1,'Start next round','go'))}}
+if(r.phase!='bid'){const m=mates(r),x=maxMates(g);h+=sec(`Add ${nm(r.bidder)}’s partner${x>1?'s':''}`,g.names.map((_,i)=>i==r.bidder?'':btn('partner',i,nm(i),m.includes(i)?'on':'',x>1&&m.length>=x&&!m.includes(i))).join('')+`<p>${m.length} of ${x} added. Tap a name when a partner card is played, and tap again to remove.</p>`)}
+const played=r.phase=='done'?[...g.rounds,r]:g.rounds;
+if(played.length)h+=sec('Standings',rounds(g,played)+'<p>House rules for this game (changes recalculate every round)</p>'+houseRules('gmiss',g.rules)+fixForm(g,played));
+return h}
+function scaling(){return `<div style="overflow-x:auto"><table style="width:100%;font-size:14px;text-align:left"><tr><th>Players</th><th>Teams</th><th>Secret partners</th><th>Decks</th><th>Cards each</th></tr>${[[4,'2 vs 2',1,1,13],[5,'2 vs 3',1,1,10],[6,'3 vs 3',2,1,8],[7,'3 vs 4',2,'1 or 2','7 or 14'],['8+','Equal, or 1 extra defender','Half the players (rounded down), minus 1',2,'10–13']].map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')}</table></div><p><b>Odd numbers:</b> the defenders get the extra player.</p><p><b>Uneven deal:</b> remove low cards with no points first, starting with 2s, so all 250 points (500 with two decks) stay in play.</p><p>With large groups, 2 decks may give fewer than 10 cards each. The app suggests another deck when it would be under 8.</p>`}
+function pointTable(){const R=D.rules,hi=['A','K','Q','J','T'];
+const rows=[['<b>3♠ (Kali Teeri)</b>',R.three,1],...(hi.every(k=>R[k]==R.A)?[['<b>A, K, Q, J, 10</b> (all suits)',R.A,20]]:hi.map(k=>[`<b>${k=='T'?10:k}</b> (all suits)`,R[k],4])),['<b>5</b> (all suits)',R.five,4],['<b>All other cards</b> (9, 8, 7, 6, 4, 2 and the other 3s)',R.other,27]];
+return `<table style="width:100%;text-align:left"><tr><th>Cards</th><th>Points each</th><th>Total in 1 deck</th></tr>${rows.map(([n,v,c])=>`<tr><td>${n}</td><td>${v}</td><td>${v*c}</td></tr>`).join('')}<tr><td><b>Total deck value</b></td><td></td><td><b>${rows.reduce((a,[,v,c])=>a+v*c,0)}</b></td></tr></table>`}
+const fixForm=(g,list)=>{const f=pick.fix,note=pick.note?`<p role="status"><b>${pick.note}</b></p>`:'';
+if(!f||!list[f.i])return btn('fx','open','✎ Fix a score or partner','wide')+note;
+const r=list[f.i],x=maxMates(g);
+return `<div class="fix"><h2>Fix a round</h2><div>${list.map((_,i)=>btn('fx','r'+i,'Round '+(i+1),i==f.i?'on':'')).join('')}</div><p><b>${esc(g.names[r.bidder])}</b> bid <b>${r.high}</b></p><p>Bidding team points (out of ${avail(g)})</p><div class="step">${btn('fx','-5','−5')}<input id="fixscore" type="number" inputmode="numeric" aria-label="Bidding team points" value="${esc(f.score)}">${btn('fx','+5','+5')}</div><p>Partner${x>1?'s':''} (${f.m.length} of ${x})</p><div class="grid">${g.names.map((n,k)=>k==r.bidder?'':btn('fx','p'+k,(f.m.includes(k)?'✓ ':'')+esc(n),f.m.includes(k)?'on':'')).join('')}</div>${note}<div class="two">${btn('fx','cancel','Cancel')}${btn('fx','save','Save changes','go')}</div></div>`};
+let sort={k:'pos',d:1};
+const mates=r=>r.partners??(r.partner==null?[]:[r.partner]),maxMates=g=>Math.max(1,Math.floor(g.names.length/2)-1);
+const houseRules=(a,R)=>[['zero','Zero-sum: defenders get +Bid on a miss'],['solo','Solo bidder: win or lose 2× Bid']].map(([k,t])=>btn(a,k,(R[k]?'✓ On: ':'Off: ')+t,R[k]?'wide on':'wide')).join('');
+function outcome(g,r){const R=g.rules,A=avail(g),made=r.score>=r.high,solo=R.solo&&!mates(r).length,m=solo?2:1;
+if(r.score==A)return{name:'Full sweep',team:solo?Math.max(A,2*r.high):A,other:0};
+if(made)return{name:solo?'Solo win':'Bid made',team:m*r.high,other:0};
+return{name:solo?'Solo loss':'Bid missed',team:-m*r.high,other:R.zero?r.high:0}}
+const missBtns=()=>'<p>House rules</p>'+houseRules('miss',D.rules);
+const rounds=(g,list)=>{if(!list.length)return'';
+const rows=g.names.map((n,i)=>{const c=list.map(r=>{const o=outcome(g,r);return i==r.bidder||mates(r).includes(i)?o.team:o.other});return{n,c,total:c.reduce((a,b)=>a+b,0)}});
+rows.forEach(x=>x.pos=1+rows.filter(y=>y.total>x.total).length);
+const key=x=>sort.k=='name'?x.n.toLowerCase():sort.k=='pos'||sort.k=='total'?x[sort.k]:x.c[sort.k]??x.total;
+rows.sort((a,b)=>(key(a)>key(b)?1:key(a)<key(b)?-1:0)*sort.d);
+const th=(k,t)=>`<th>${btn('sort',k,t+(sort.k==k?(sort.d>0?' ▲':' ▼'):''))}</th>`;
+return `<div style="overflow-x:auto"><table style="width:100%;text-align:center"><tr>${th('pos','Pos')}${th('name','Player')}${list.map((_,i)=>th(i,'R'+(i+1))).join('')}${th('total','Total')}</tr>${rows.map(x=>`<tr><td>${x.pos}</td><td>${esc(x.n)}</td>${x.c.map(v=>`<td>${v}</td>`).join('')}<td><b>${x.total}</b></td></tr>`).join('')}</table></div><p>Bid made: bidding team +bid each. Missed: −bid each. All points captured: bidding team gets all the points each. Defenders get 0${g.rules.zero?', or +bid when the bid is missed':''}.${g.rules.solo?' A bidder with no partner wins or loses 2× bid.':''}</p><details><summary>Bids by round</summary>${list.map((r,i)=>`<p>Round ${i+1}: ${esc(g.names[r.bidder])} bid ${r.high}${mates(r).length?' with '+mates(r).map(k=>esc(g.names[k])).join(', '):''}, scored ${r.score}: <b>${r.score>=r.high?'made':'missed'}</b></p>`).join('')}</details>`};
+const L=[['What is Kali Teeri?','A bidding and trick-taking game. The highest bidder and a secret partner try to capture at least the bid in card points.'],['The cards','Only some cards carry points. All other cards are worth 0.'],['Preparing the deck','Everyone needs the same number of cards, so remove the leftovers first, starting with 2s. With 6 players, remove 4 cards.'],['Dealing','Deal all remaining cards. With 4 players and one deck, each gets 13.'],['Players and decks','SCALE'],['Bidding','The player after the dealer bids first and must bid at least the minimum. Everyone else then gets a turn to raise or pass. After a raise, everyone who has bid gets another chance to go higher, even if they passed in between. Passing before you have ever bid keeps you out for the round. If everyone else passes on the first bid, the first player may still bid higher before play starts.'],['Trump','The bidder picks one suit as trump and says it aloud.'],['Secret partner','The bidder names a card, such as Q♥. Whoever first plays it is the partner, even with two decks. Later copies change nothing. With 6 or more players there is more than one partner, so the bidder calls a card for each.'],['Tricks','The bidder leads. Each player plays one card. The winner leads next.'],['Following suit','If hearts are led and you hold a heart, you must play a heart.'],['Using trump','If you cannot follow, play any card. The highest trump wins; with no trump, the highest card of the led suit wins.'],['Counting points','After the hand, the bidder and partner put together the cards from the tricks they won and add them up.</p><p><b>One trick:</b> A♠ (10) + 3♠ (30) + 5♦ (5) + 2♣ (0) = 45.</p><p><b>Whole hand, bid of 120:</b> the bidding team’s tricks add up to 45 + 60 + 25 = 130. The bid is made. If all 250 points are in play, the defenders have the other 120.</p><p>Enter only the bidding team’s total in the app.'],['Winning a round','Bid 120 and take 135: bidders win. Bid 150 and take 145: defenders win. </p><ul><li><b>Bid made:</b> bidder and partners get +Bid each. Defenders get 0.</li><li><b>Bid missed:</b> bidder and partners get −Bid each. Defenders get 0, or +Bid with the zero-sum house rule.</li><li><b>Full sweep:</b> if the bidding team takes every point, each gets 250 (1 deck) or 500 (2 decks).</li><li><b>Solo (house rule):</b> a bidder playing alone wins or loses 2× Bid.</li></ul><p>'],['Common mistakes','Not following suit, telling others the called card, and thinking a second copy of the called card makes a new partner.']];
+function other(){if(tab=='learn'){const i=D.lesson;return sec(`${i+1}/${L.length}: ${L[i][0]}`,(L[i][1]=='SCALE'?scaling():`<p>${L[i][1]}</p>`)+(i==1?pointTable():'')+'<div class="two">'+btn('les',-1,'Previous','wide',!i)+(i==L.length-1?`<span style="float:right">${btn('les',1-L.length,'↻ Replay','go')}</span>`:btn('les',1,'Next','go'))+'</div>')}
+if(tab=='history')return (D.games.slice().reverse().map(g=>sec(new Date(g.id).toLocaleString([],{dateStyle:'medium',timeStyle:'short'}),`<p>${g.names.map(esc).join(', ')}</p>`+rounds(g,g.round.phase=='done'?[...g.rounds,g.round]:g.rounds)+'<div class="row">'+btn('resume',g.id,'Resume')+btn('again',g.id,'Same setup')+btn('del',g.id,pick.del==g.id?'Confirm?':'Delete','danger')+'</div>')).join('')||sec('','No games yet.'))+sec('Manage history',btn('export',1,'Show history as text','wide')+(pick.ex?`<textarea readonly>${esc(JSON.stringify(D.games))}</textarea>`:'')+(D.games.length?btn('delall',1,pick.all?'Tap again to delete every game':'Delete all history','wide danger'):''));
+return sec('Rules for new games',missBtns()+Object.entries(D.rules).filter(([k])=>!['version','order','tie','miss','zero','solo'].includes(k)).map(([k,v])=>`<div><label>${{name:'Profile name',three:'3♠ points',T:'10 points',five:'5 points',other:'Other card points',min:'Opening (minimum) bid',step:'Bid increment',hand:'Minimum cards each'}[k]||k+' points'}<br><input data-rule="${k}" value="${esc(v)}"></label></div>`).join('')+btn('reset',1,'Reset to standard','wide'))}
+function draw(){const y=scrollY;$('app').innerHTML=(msg?sec('',esc(msg)):'')+(tab=='new'?setup():tab=='cur'?current():other());$('nav').innerHTML=[['new','New'],['cur','Current'],['learn','Learn'],['history','History'],['set','Settings']].map(([k,t])=>btn('tab',k,t,k==tab?'on':'')).join('');scrollTo(0,y)}
+function act(a,v){const g=G(),r=g&&g.round;msg='';
+if(a=='fx'){const list=r.phase=='done'?[...g.rounds,r]:g.rounds,open=i=>({i,score:list[i].score,m:[...mates(list[i])]}),f=pick.fix,x=maxMates(g),t=$('pts')?.value;pick.note='';
+if(v=='open')pick.fix=open(list.length-1);
+else if(v=='cancel')pick.fix=null;
+else if(v[0]=='r')pick.fix=open(+v.slice(1));
+else if(v[0]=='p'){const k=+v.slice(1);if(f.m.includes(k))f.m=f.m.filter(y=>y!=k);else if(f.m.length<x)f.m.push(k);else if(x==1)f.m=[k];else pick.note=`Remove a partner before adding another.`}
+else if(v=='save'){const n=Number(f.score),y=list[f.i];if(String(f.score)!==''&&Number.isInteger(n)&&n>=0&&n<=avail(g)){if(y===r)snap(r);y.score=n;y.partners=f.m;y.partner=null;pick={note:`Round ${f.i+1} saved.`};save()}else pick.note=`Enter a score from 0 to ${avail(g)}.`}
+else f.score=Math.max(0,Math.min(avail(g),(Number(f.score)||0)+Number(v)));
+draw();if(t&&$('pts'))$('pts').value=t;return}
+if(a=='sort'){const k=v=='pos'||v=='name'||v=='total'?v:+v;sort={k,d:sort.k===k?-sort.d:k=='pos'||k=='name'?1:-1};const t=$('pts')?.value;draw();if(t&&$('pts'))$('pts').value=t;return}
+if(a=='pt'){const i=$('pts');i.value=Math.max(0,Math.min(avail(g),+i.value+ +v));return}
+if(a=='tab'){tab=v;pick={}}
+else if(a=='n'){S.n+=+v;S.decks=recommend(S.n,D.rules);S.rem=null;S.dealer=0}
+else if(a=='decks'){S.decks=+v;S.rem=null}
+else if(a=='dealer')S.dealer=(S.dealer+1)%S.n;
+else if(a=='rem')S.rem=S.rem.includes(v)?S.rem.filter(c=>c!=v):[...S.rem,v];
+else if(a=='start'){const x={id:Date.now(),names:Array.from({length:S.n},(_,i)=>S.names[i]?.trim()||'Player '+(i+1)),decks:S.decks,removed:S.rem,dealer:S.dealer,rules:{...D.rules},rounds:[]};x.round=newRound(x);D.games.push(x);D.cur=x.id;tab='cur'}
+else if(a=='miss')D.rules[v]=!D.rules[v];
+else if(a=='gmiss')g.rules[v]=!g.rules[v];
+
+else if(a=='les')D.lesson+=+v;
+else if(a=='reset')D.rules={...DEF};
+else if(a=='export')pick.ex=1;
+else if(a=='resume'){D.cur=+v;tab='cur'}
+else if(a=='again'){const o=D.games.find(x=>x.id==v);S={n:o.names.length,names:[...o.names],decks:o.decks,rem:[...o.removed],dealer:o.dealer};tab='new'}
+else if(a=='delall'){if(pick.all){D.games=[];D.cur=null;pick={}}else pick.all=1}
+else if(a=='del'){if(pick.del==v){D.games=D.games.filter(x=>x.id!=v);pick={}}else pick.del=v}
+else if(a=='undo')g.round={...JSON.parse(r.undo.pop()),undo:r.undo};
+else if(a=='next'){g.rounds.push({...r,undo:[]});g.dealer=(g.dealer+1)%g.names.length;g.round=newRound(g)}
+else if(a=='finish'){const t=$('pts').value,x=Number(t);if(t!==''&&Number.isInteger(x)&&x>=0&&x<=avail(g)){snap(r);r.score=x;r.phase='done'}else msg=`Enter the bidding team's points, from 0 to ${avail(g)}.`}
+else if(a=='partner'){const t=$('pts')?.value;snap(r);const m=mates(r),k=+v,x=maxMates(g);r.partners=m.includes(k)?m.filter(y=>y!=k):m.length<x?[...m,k]:x==1?[k]:m;r.partner=null;save();draw();if(t&&$('pts'))$('pts').value=t;return}
+else if(a=='bid'){snap(r);const n=g.names.length;if(r.final){if(+v){r.high=+v;r.bids.push({p:r.turn,v:+v})}else r.phase='play'}
+else{r.bids.push({p:r.turn,v:+v});if(+v){r.high=+v;r.bidder=r.turn;r.passed=[]}else{(r.passed||=[]).push(r.turn);if(!r.bids.some(b=>b.v&&b.p==r.turn))r.out.push(r.turn)}
+const done=g.names.every((_,i)=>i==r.bidder||r.out.includes(i)||r.passed?.includes(i));
+if(done&&r.bids.filter(b=>b.v).length==1){r.final=true;r.turn=r.bidder}
+else if(done||r.high+g.rules.step>avail(g))r.phase='play';else do r.turn=(r.turn+1)%n;while(r.out.includes(r.turn))}}
+save();draw()}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)act(b.dataset.a,b.dataset.v)});
+document.addEventListener('change',e=>{const t=e.target,d=t.dataset;
+if(t.id=='fixscore'&&pick.fix)pick.fix.score=t.value;
+if(d.name!=null)S.names[d.name]=t.value;
+if(d.rule){const k=d.rule,v=t.value.trim();let x=typeof DEF[k]=='number'?Number(v):v;
+const ok=typeof x=='number'?Number.isInteger(x)&&x>=(k=='step'||k=='hand'?1:0):k=='order'?[...x].sort().join('')==[...DEF.order].sort().join(''):k=='tie'?x=='first'||x=='last':!!x;
+msg=ok?'':'That value is not valid, so it was not saved.';if(ok){D.rules[k]=x;S.rem=null;save()}draw()}
+});
+function boot(){D.games.forEach(g=>{[...g.rounds,g.round].forEach(r=>{if(r.score===undefined){r.score=r.phase=='done'?(g.mode=='auto'?r.tricks.reduce((a,t)=>a+(t.win==r.bidder||t.win===r.partner?t.pts:0),0):r.man[0]):null;r.undo=[];if(r.phase!='done'&&r.phase!='bid')r.phase='play';if(r.bidder==null){Object.assign(r,newRound(g))}}})});tab=G()?'cur':'new';draw()}
+try{const q=indexedDB.open('kaliteeri',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>{db=q.result;const g=db.transaction('kv').objectStore('kv').get('d');g.onsuccess=()=>{if(g.result)D=g.result;boot()};g.onerror=boot};q.onerror=()=>{boot();warn()}}catch(e){boot();warn()}
+</script></body></html>
